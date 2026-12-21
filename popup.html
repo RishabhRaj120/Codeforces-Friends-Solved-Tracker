@@ -32,7 +32,7 @@
       </section>
 
       <section class="section">
-        <label for="friendHandles" class="label">Saved handles</label>
+        <label for="friendHandles" class="label">Saved handles (stored locally)</label>
         <textarea id="friendHandles" spellcheck="false" placeholder="tourist&#10;Benq&#10;Petr"></textarea>
         <div class="inline-fields">
           <label for="scanCount" class="label">Submissions per handle</label>
@@ -45,15 +45,11 @@
       <section class="section">
         <details>
           <summary>Import Codeforces friends with API key</summary>
-          <p class="hint">Generated on your Codeforces API settings page. The secret is only used locally.</p>
+          <p class="hint">Generated on your Codeforces API settings page. Key and secret are used only for this import and are never saved.</p>
           <label for="apiKey" class="label">API key</label>
           <input id="apiKey" type="text" autocomplete="off">
           <label for="apiSecret" class="label">API secret</label>
           <input id="apiSecret" type="password" autocomplete="off">
-          <label class="check-row">
-            <input id="rememberApi" type="checkbox">
-            <span>Remember key and secret on this browser</span>
-          </label>
           <button id="importFriends" type="button" class="primary-button">Import friends</button>
           <p id="apiStatus" class="status" aria-live="polite"></p>
         </details>

@@ -1,11 +1,14 @@
 const REFRESH_MESSAGE = "CF_FRIEND_SOLVES_REFRESH";
 
-const DEFAULT_SETTINGS = {
+const DEFAULT_SYNC_SETTINGS = {
   autoCheck: true,
   useCodeforcesFriends: true,
   manualFallback: false,
-  friendHandles: [],
   scanCount: 50
+};
+
+const DEFAULT_LOCAL_SETTINGS = {
+  friendHandles: []
 };
 
 const elements = {
@@ -19,7 +22,6 @@ const elements = {
   refreshActive: document.getElementById("refreshActive"),
   apiKey: document.getElementById("apiKey"),
   apiSecret: document.getElementById("apiSecret"),
-  rememberApi: document.getElementById("rememberApi"),
   importFriends: document.getElementById("importFriends"),
   apiStatus: document.getElementById("apiStatus")
 };
@@ -41,27 +43,39 @@ function normalizeHandles(value) {
     });
 }
 
-function getSyncStorage(defaults) {
-  return new Promise((resolve) => {
-    chrome.storage.sync.get(defaults, resolve);
+function storageGet(area, keys) {
+  return new Promise((resolve, reject) => {
+    area.get(keys, (values) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      resolve(values || {});
+    });
   });
 }
 
-function setSyncStorage(values) {
-  return new Promise((resolve) => {
-    chrome.storage.sync.set(values, resolve);
+function storageSet(area, values) {
+  return new Promise((resolve, reject) => {
+    area.set(values, () => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      resolve();
+    });
   });
 }
 
-function getLocalStorage(defaults) {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(defaults, resolve);
-  });
-}
-
-function setLocalStorage(values) {
-  return new Promise((resolve) => {
-    chrome.storage.local.set(values, resolve);
+function storageRemove(area, keys) {
+  return new Promise((resolve, reject) => {
+    area.remove(keys, () => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      resolve();
+    });
   });
 }
 
@@ -72,11 +86,15 @@ function setStatus(element, text, tone = "") {
 
 function readSettingsFromForm() {
   return {
-    autoCheck: elements.autoCheck.checked,
-    useCodeforcesFriends: elements.useCodeforcesFriends.checked,
-    manualFallback: elements.manualFallback.checked,
-    friendHandles: normalizeHandles(elements.friendHandles.value),
-    scanCount: Math.max(1, Math.min(500, Number(elements.scanCount.value) || DEFAULT_SETTINGS.scanCount))
+    sync: {
+      autoCheck: elements.autoCheck.checked,
+      useCodeforcesFriends: elements.useCodeforcesFriends.checked,
+      manualFallback: elements.manualFallback.checked,
+      scanCount: Math.max(1, Math.min(500, Number(elements.scanCount.value) || DEFAULT_SYNC_SETTINGS.scanCount))
+    },
+    local: {
+      friendHandles: normalizeHandles(elements.friendHandles.value)
+    }
   };
 }
 
@@ -85,14 +103,22 @@ function writeSettingsToForm(settings) {
   elements.useCodeforcesFriends.checked = Boolean(settings.useCodeforcesFriends);
   elements.manualFallback.checked = Boolean(settings.manualFallback);
   elements.friendHandles.value = normalizeHandles(settings.friendHandles).join("\n");
-  elements.scanCount.value = String(settings.scanCount || DEFAULT_SETTINGS.scanCount);
+  elements.scanCount.value = String(settings.scanCount || DEFAULT_SYNC_SETTINGS.scanCount);
 }
 
 async function saveSettings() {
-  const settings = readSettingsFromForm();
-  await setSyncStorage(settings);
-  writeSettingsToForm(settings);
-  setStatus(elements.saveStatus, `Saved ${settings.friendHandles.length} handle${settings.friendHandles.length === 1 ? "" : "s"}.`, "good");
+  const { sync, local } = readSettingsFromForm();
+  try {
+    await Promise.all([
+      storageSet(chrome.storage.sync, sync),
+      storageSet(chrome.storage.local, local)
+    ]);
+    await storageRemove(chrome.storage.sync, "friendHandles");
+    writeSettingsToForm({ ...sync, ...local });
+    setStatus(elements.saveStatus, `Saved ${local.friendHandles.length} handle${local.friendHandles.length === 1 ? "" : "s"}.`, "good");
+  } catch (error) {
+    setStatus(elements.saveStatus, `Storage error: ${error.message || "could not save settings."}`, "bad");
+  }
 }
 
 async function refreshActiveTab() {
@@ -184,11 +210,8 @@ async function importFriends() {
     elements.manualFallback.checked = true;
     await saveSettings();
 
-    if (elements.rememberApi.checked) {
-      await setLocalStorage({ apiKey, apiSecret });
-    } else {
-      await setLocalStorage({ apiKey: "", apiSecret: "" });
-    }
+    elements.apiKey.value = "";
+    elements.apiSecret.value = "";
 
     setStatus(elements.apiStatus, `Imported ${handles.length} friend${handles.length === 1 ? "" : "s"}.`, "good");
   } catch (error) {
@@ -198,18 +221,44 @@ async function importFriends() {
   }
 }
 
+async function loadAndMigrateSettings() {
+  await storageRemove(chrome.storage.local, ["apiKey", "apiSecret"]);
+
+  const [syncValues, localValues] = await Promise.all([
+    storageGet(chrome.storage.sync, [...Object.keys(DEFAULT_SYNC_SETTINGS), "friendHandles"]),
+    storageGet(chrome.storage.local, DEFAULT_LOCAL_SETTINGS)
+  ]);
+
+  let friendHandles = normalizeHandles(localValues.friendHandles);
+  if (Object.prototype.hasOwnProperty.call(syncValues, "friendHandles")) {
+    const legacyHandles = normalizeHandles(syncValues.friendHandles);
+    if (legacyHandles.length > 0) {
+      friendHandles = normalizeHandles([...friendHandles, ...legacyHandles]);
+      await storageSet(chrome.storage.local, { friendHandles });
+    }
+    await storageRemove(chrome.storage.sync, "friendHandles");
+  }
+
+  return {
+    autoCheck: syncValues.autoCheck ?? DEFAULT_SYNC_SETTINGS.autoCheck,
+    useCodeforcesFriends: syncValues.useCodeforcesFriends ?? DEFAULT_SYNC_SETTINGS.useCodeforcesFriends,
+    manualFallback: syncValues.manualFallback ?? DEFAULT_SYNC_SETTINGS.manualFallback,
+    scanCount: syncValues.scanCount ?? DEFAULT_SYNC_SETTINGS.scanCount,
+    friendHandles
+  };
+}
+
 async function init() {
-  const settings = await getSyncStorage(DEFAULT_SETTINGS);
-  writeSettingsToForm(settings);
-
-  const credentials = await getLocalStorage({ apiKey: "", apiSecret: "" });
-  elements.apiKey.value = credentials.apiKey || "";
-  elements.apiSecret.value = credentials.apiSecret || "";
-  elements.rememberApi.checked = Boolean(credentials.apiKey && credentials.apiSecret);
-
   elements.saveSettings.addEventListener("click", saveSettings);
   elements.refreshActive.addEventListener("click", refreshActiveTab);
   elements.importFriends.addEventListener("click", importFriends);
+
+  try {
+    const settings = await loadAndMigrateSettings();
+    writeSettingsToForm(settings);
+  } catch (error) {
+    setStatus(elements.saveStatus, `Storage error: ${error.message || "could not load settings."}`, "bad");
+  }
 }
 
 init();
