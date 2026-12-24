@@ -348,6 +348,9 @@
     ];
 
     const particles = [];
+    const INITIAL_CYCLES = 2;
+    let remainingCycles = INITIAL_CYCLES;
+    let isSleeping = false;
     let lastTime = performance.now();
     let lastFrameTime = 0;
     let elapsed = 0;
@@ -1001,13 +1004,14 @@
       stopped = true;
       stopTimers();
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      panel.removeEventListener("mouseenter", onPanelHover);
       if (resizeObserver) {
         resizeObserver.disconnect();
       }
     }
 
     function scheduleNextFrame() {
-      if (!stopped && !document.hidden && rafId === null && gapTimerId === null) {
+      if (!stopped && !isSleeping && !document.hidden && rafId === null && gapTimerId === null) {
         rafId = window.requestAnimationFrame(frame);
       }
     }
@@ -1018,14 +1022,29 @@
       }
       if (document.hidden) {
         stopTimers();
-      } else {
+      } else if (!isSleeping) {
         lastTime = performance.now();
         lastFrameTime = 0;
         scheduleNextFrame();
       }
     }
 
+    function onPanelHover() {
+      if (stopped || !isSleeping) {
+        return;
+      }
+      isSleeping = false;
+      remainingCycles = 1;
+      elapsed = 0;
+      lastBounceIdx = -1;
+      gapCleared = false;
+      lastTime = performance.now();
+      lastFrameTime = 0;
+      scheduleNextFrame();
+    }
+
     document.addEventListener("visibilitychange", onVisibilityChange);
+    panel.addEventListener("mouseenter", onPanelHover);
 
     function frame(now) {
       rafId = null;
@@ -1033,7 +1052,7 @@
         cleanup();
         return;
       }
-      if (document.hidden) {
+      if (document.hidden || isSleeping) {
         return;
       }
 
@@ -1060,13 +1079,27 @@
           ctx.clearRect(0, 0, width, height);
           gapCleared = true;
         }
+        if (inGap2) {
+          remainingCycles -= 1;
+          if (remainingCycles <= 0) {
+            isSleeping = true;
+            elapsed = 0;
+            lastCycleScene = "snowman";
+            dialogueIdx = (dialogueIdx + 1) % SNOWMAN_LINES.length;
+            return;
+          }
+        }
         const remainingMs = inGap1
           ? (SNOWMAN_MS + GAP_MS - elapsed)
           : (CYCLE_MS - elapsed);
         gapTimerId = window.setTimeout(() => {
           gapTimerId = null;
           gapCleared = false;
-          elapsed = inGap1 ? SNOWMAN_MS + GAP_MS : 0;
+          if (inGap1) {
+            elapsed = SNOWMAN_MS + GAP_MS;
+          } else {
+            elapsed = 0;
+          }
           lastTime = performance.now();
           lastFrameTime = 0;
           scheduleNextFrame();

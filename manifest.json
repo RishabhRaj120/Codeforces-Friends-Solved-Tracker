@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Codeforces Friend Tracker",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Unofficial extension counting Codeforces friends who solved the current problem (page 1) with a quick link to the status page.",
   "icons": {
     "16": "icon16.png",
