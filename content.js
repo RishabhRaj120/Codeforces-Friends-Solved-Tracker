@@ -311,7 +311,7 @@
       const rect = panel.getBoundingClientRect();
       const nextW = Math.max(120, Math.round(rect.width));
       const nextH = Math.max(72, Math.round(rect.height));
-      const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+      const nextDpr = Math.min(1.5, window.devicePixelRatio || 1);
       if (nextW !== width || nextH !== height || nextDpr !== dpr) {
         width = nextW;
         height = nextH;
@@ -333,6 +333,8 @@
     const GAP_MS = 1000;
     const SANTA_MS = 3300;
     const CYCLE_MS = SNOWMAN_MS + GAP_MS + SANTA_MS + GAP_MS;
+    const MAX_PARTICLES = 50;
+    const FRAME_INTERVAL_MS = 1000 / 30; // smooth 30fps, half the CPU/GPU cost
 
     const nowDate = new Date();
     const upcomingYear = nowDate.getMonth() === 11 ? nowDate.getFullYear() + 1 : nowDate.getFullYear();
@@ -347,69 +349,83 @@
 
     const particles = [];
     let lastTime = performance.now();
+    let lastFrameTime = 0;
     let elapsed = 0;
     let lastBounceIdx = -1;
     let dialogueIdx = 0;
     let lastCycleScene = "snowman";
+    let sparkleTick = 0;
     let rafId = null;
+    let gapTimerId = null;
+    let gapCleared = false;
+    let stopped = false;
 
     function spawnSnowPuff(x, y) {
-      for (let i = 0; i < 12; i += 1) {
+      const room = MAX_PARTICLES - particles.length;
+      const count = Math.min(8, room);
+      for (let i = 0; i < count; i += 1) {
         const angle = -Math.PI * (0.08 + Math.random() * 0.84);
-        const speed = 22 + Math.random() * 52;
+        const speed = 22 + Math.random() * 48;
         particles.push({
           kind: "puff",
           x: x + (Math.random() - 0.5) * 14,
           y: y - 2,
           vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed * 0.68 - 10,
-          r: 1.6 + Math.random() * 2.4,
+          r: 1.7 + Math.random() * 2.2,
           age: 0,
-          life: 0.42 + Math.random() * 0.28,
+          life: 0.4 + Math.random() * 0.25,
           color: i % 3 === 0 ? "#cbe6ff" : "#ffffff"
         });
       }
     }
 
     function spawnSparkle(x, y) {
-      const palette = ["#ffffff", "#d9f0ff", "#ffe599", "#ffd166", "#a8d8ff"];
-      const count = 2 + (Math.random() > 0.55 ? 1 : 0);
-      for (let i = 0; i < count; i += 1) {
-        const isStar = Math.random() < 0.42;
-        particles.push({
-          kind: isStar ? "star" : "dot",
-          x: x + (Math.random() - 0.5) * 6,
-          y: y + (Math.random() - 0.5) * 7,
-          vx: -18 - Math.random() * 28,
-          vy: -6 + Math.random() * 22,
-          r: isStar ? 2.6 + Math.random() * 2.8 : 1.0 + Math.random() * 1.9,
-          rot: Math.random() * Math.PI,
-          vrot: (Math.random() - 0.5) * 5,
-          twinklePhase: Math.random() * Math.PI * 2,
-          age: 0,
-          life: 0.62 + Math.random() * 0.68,
-          color: palette[Math.floor(Math.random() * palette.length)]
-        });
+      if (particles.length >= MAX_PARTICLES) {
+        return;
       }
+      const palette = ["#ffffff", "#d9f0ff", "#ffe599", "#ffd166", "#a8d8ff"];
+      const isStar = Math.random() < 0.45;
+      particles.push({
+        kind: isStar ? "star" : "dot",
+        x: x + (Math.random() - 0.5) * 6,
+        y: y + (Math.random() - 0.5) * 7,
+        vx: -18 - Math.random() * 26,
+        vy: -5 + Math.random() * 20,
+        r: isStar ? 2.8 + Math.random() * 2.6 : 1.2 + Math.random() * 1.8,
+        rot: Math.random() * Math.PI,
+        vrot: (Math.random() - 0.5) * 4.5,
+        twinklePhase: Math.random() * Math.PI * 2,
+        age: 0,
+        life: 0.55 + Math.random() * 0.55,
+        color: palette[Math.floor(Math.random() * palette.length)]
+      });
     }
 
+    // Fast GPU-friendly glow star (zero shadowBlur!)
     function drawFourPointStar(x, y, outerR, rot, color, alpha) {
+      const a = Math.max(0, alpha);
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(rot);
-      ctx.globalAlpha = Math.max(0, alpha);
       ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 7;
+
+      // Soft outer halo circle (cheap replacement for shadowBlur)
+      ctx.globalAlpha = a * 0.28;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR * 1.15, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = a;
       ctx.beginPath();
       const innerR = outerR * 0.32;
       for (let i = 0; i < 8; i += 1) {
         const r = i % 2 === 0 ? outerR : innerR;
-        const a = (i * Math.PI) / 4;
+        const ang = (i * Math.PI) / 4;
         if (i === 0) {
-          ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
         } else {
-          ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+          ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
         }
       }
       ctx.closePath();
@@ -431,15 +447,17 @@
           p.vx *= 0.94;
           p.x += p.vx * dt;
           p.y += p.vy * dt;
-          ctx.save();
+          const r = p.r * (0.8 + t * 0.65);
+          ctx.globalAlpha = (1 - t) * 0.32;
+          ctx.fillStyle = "#9ec5e8";
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r + 1.1, 0, Math.PI * 2);
+          ctx.fill();
           ctx.globalAlpha = (1 - t) * 0.92;
           ctx.fillStyle = p.color;
-          ctx.shadowColor = "rgba(120, 175, 230, 0.55)";
-          ctx.shadowBlur = 4;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r * (0.8 + t * 0.65), 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
           ctx.fill();
-          ctx.restore();
         } else if (p.kind === "star") {
           p.vy += 16 * dt;
           p.x += p.vx * dt;
@@ -452,17 +470,20 @@
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           const twinkle = 0.6 + 0.4 * Math.sin(p.age * 18 + p.twinklePhase);
-          ctx.save();
-          ctx.globalAlpha = (1 - t) * twinkle * 0.95;
+          const alpha = (1 - t) * twinkle;
+          const r = p.r * (1 - t * 0.3);
           ctx.fillStyle = p.color;
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 6;
+          ctx.globalAlpha = alpha * 0.3;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r * (1 - t * 0.3), 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, r * 2.1, 0, Math.PI * 2);
           ctx.fill();
-          ctx.restore();
+          ctx.globalAlpha = alpha * 0.95;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
+      ctx.globalAlpha = 1;
     }
 
     function drawShadedBall(cx, cy, r) {
@@ -663,15 +684,27 @@
         ctx.scale(easeScale, easeScale);
         ctx.translate(-(bx + bw / 2), -(by + bh / 2));
 
-        // Rounded bubble with subtle depth shadow & crisp ice-blue rim
-        ctx.shadowColor = "rgba(30, 58, 95, 0.22)";
-        ctx.shadowBlur = 5;
-        ctx.shadowOffsetY = 1.5;
+        // Flat GPU-friendly subtle drop shadow (no shadowBlur!)
+        const r = 7;
+        ctx.fillStyle = "rgba(30, 58, 95, 0.14)";
+        ctx.beginPath();
+        ctx.moveTo(bx + r + 1, by + 2);
+        ctx.lineTo(bx + bw - r + 1, by + 2);
+        ctx.quadraticCurveTo(bx + bw + 1, by + 2, bx + bw + 1, by + r + 2);
+        ctx.lineTo(bx + bw + 1, by + bh - r + 2);
+        ctx.quadraticCurveTo(bx + bw + 1, by + bh + 2, bx + bw - r + 1, by + bh + 2);
+        ctx.lineTo(bx + r + 1, by + bh + 2);
+        ctx.quadraticCurveTo(bx + 1, by + bh + 2, bx + 1, by + bh - r + 2);
+        ctx.lineTo(bx + 1, by + r + 2);
+        ctx.quadraticCurveTo(bx + 1, by + 2, bx + r + 1, by + 2);
+        ctx.closePath();
+        ctx.fill();
+
+        // Rounded bubble with crisp ice-blue rim
         ctx.fillStyle = "#ffffff";
         ctx.strokeStyle = "#5b89b8";
         ctx.lineWidth = 1.25;
 
-        const r = 7;
         ctx.beginPath();
         ctx.moveTo(bx + r, by);
         ctx.lineTo(bx + bw - r, by);
@@ -684,7 +717,6 @@
         ctx.quadraticCurveTo(bx, by, bx + r, by);
         ctx.closePath();
         ctx.fill();
-        ctx.shadowColor = "transparent";
         ctx.stroke();
 
         // Tiny pointer tail toward the snowman's head
@@ -836,9 +868,10 @@
       const slopeAngle = Math.cos(progress * Math.PI * 2.2) * 0.14;
       const fade = Math.min(1, progress / 0.08, (1 - progress) / 0.08);
 
-      // Continuous rich snow-sparkle emitter right behind the golden runners
+      // Lightweight sparkle emitter behind the golden runners
+      sparkleTick += 1;
       spawnSparkle(sx + 4, waveY + 10);
-      if (Math.random() > 0.3) {
+      if (sparkleTick % 2 === 0) {
         spawnSparkle(sx + 18, waveY + 6);
       }
 
@@ -953,49 +986,118 @@
       ctx.restore();
     }
 
-    function frame(now) {
-      if (!document.body.contains(panel)) {
-        if (resizeObserver) {
-          resizeObserver.disconnect();
-        }
+    function stopTimers() {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (gapTimerId !== null) {
+        window.clearTimeout(gapTimerId);
+        gapTimerId = null;
+      }
+    }
+
+    function cleanup() {
+      stopped = true;
+      stopTimers();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+    }
+
+    function scheduleNextFrame() {
+      if (!stopped && !document.hidden && rafId === null && gapTimerId === null) {
+        rafId = window.requestAnimationFrame(frame);
+      }
+    }
+
+    function onVisibilityChange() {
+      if (stopped) {
         return;
       }
+      if (document.hidden) {
+        stopTimers();
+      } else {
+        lastTime = performance.now();
+        lastFrameTime = 0;
+        scheduleNextFrame();
+      }
+    }
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    function frame(now) {
+      rafId = null;
+      if (!document.body.contains(panel)) {
+        cleanup();
+        return;
+      }
+      if (document.hidden) {
+        return;
+      }
+
+      // Smooth 30fps cap to keep CPU/GPU usage very low
+      if (lastFrameTime && now - lastFrameTime < FRAME_INTERVAL_MS) {
+        scheduleNextFrame();
+        return;
+      }
+      lastFrameTime = now;
 
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-      if (!document.hidden) {
-        elapsed = (elapsed + dt * 1000) % CYCLE_MS;
-        const tSec = now / 1000;
+      elapsed = (elapsed + dt * 1000) % CYCLE_MS;
+      const tSec = now / 1000;
 
-        ctx.clearRect(0, 0, width, height);
+      const inGap1 = elapsed >= SNOWMAN_MS && elapsed < SNOWMAN_MS + GAP_MS;
+      const inGap2 = elapsed >= SNOWMAN_MS + GAP_MS + SANTA_MS;
 
-        if (elapsed < SNOWMAN_MS) {
-          if (lastCycleScene !== "snowman") {
-            lastCycleScene = "snowman";
-            dialogueIdx = (dialogueIdx + 1) % SNOWMAN_LINES.length;
-          }
-          const progress = elapsed / SNOWMAN_MS;
-          drawSnowmanFrame(progress, tSec);
-        } else if (elapsed < SNOWMAN_MS + GAP_MS) {
-          lastBounceIdx = -1;
-        } else if (elapsed < SNOWMAN_MS + GAP_MS + SANTA_MS) {
-          lastCycleScene = "santa";
-          const progress = (elapsed - SNOWMAN_MS - GAP_MS) / SANTA_MS;
-          drawSantaFrame(progress, tSec);
-        } else {
-          lastBounceIdx = -1;
+      if ((inGap1 || inGap2) && particles.length === 0) {
+        lastBounceIdx = -1;
+        if (!gapCleared) {
+          ctx.clearRect(0, 0, width, height);
+          gapCleared = true;
         }
-
-        updateAndDrawParticles(dt);
+        const remainingMs = inGap1
+          ? (SNOWMAN_MS + GAP_MS - elapsed)
+          : (CYCLE_MS - elapsed);
+        gapTimerId = window.setTimeout(() => {
+          gapTimerId = null;
+          gapCleared = false;
+          elapsed = inGap1 ? SNOWMAN_MS + GAP_MS : 0;
+          lastTime = performance.now();
+          lastFrameTime = 0;
+          scheduleNextFrame();
+        }, Math.max(40, Math.round(remainingMs)));
+        return;
       }
 
-      rafId = window.requestAnimationFrame(frame);
+      gapCleared = false;
+      ctx.clearRect(0, 0, width, height);
+
+      if (elapsed < SNOWMAN_MS) {
+        if (lastCycleScene !== "snowman") {
+          lastCycleScene = "snowman";
+          dialogueIdx = (dialogueIdx + 1) % SNOWMAN_LINES.length;
+        }
+        const progress = elapsed / SNOWMAN_MS;
+        drawSnowmanFrame(progress, tSec);
+      } else if (inGap1 || inGap2) {
+        lastBounceIdx = -1;
+      } else {
+        lastCycleScene = "santa";
+        const progress = (elapsed - SNOWMAN_MS - GAP_MS) / SANTA_MS;
+        drawSantaFrame(progress, tSec);
+      }
+
+      updateAndDrawParticles(dt);
+      scheduleNextFrame();
     }
 
-    rafId = window.requestAnimationFrame(frame);
-    return rafId;
+    scheduleNextFrame();
+    return cleanup;
   }
 
   function insertPanel(panel) {
